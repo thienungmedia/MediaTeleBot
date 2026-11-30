@@ -16,6 +16,10 @@ Quản lý file sản xuất, Google Drive và lịch qua Telegram. Bot chạy b
 
 Bot chạy với LaunchAgent theo người dùng trên Mac và có thể tự chạy khi tài khoản Windows đăng nhập. Máy cần hoạt động và kết nối mạng. Cài đặt ghi vào thư mục riêng của người dùng. Trên macOS, dữ liệu được giữ tại `~/Library/Application Support/MacFileBot` để đọc lại cấu hình cũ. Trên Windows, dữ liệu nằm tại `%LOCALAPPDATA%\MediaTeleBot`. Nút **Dừng bot** cũng tắt chức năng tự chạy khi đăng nhập.
 
+## Khi bot trả lời chậm
+
+Nhắn `/ping` để kiểm tra phiên bản và kết nối Telegram. Nhắn `/ai <câu hỏi>` để đi thẳng tới Gemini. Khi tác vụ cần thêm thời gian, bot báo đã nhận rồi gửi kết quả hoặc lỗi. Nếu bot im lặng kể cả với `/ping`, kiểm tra kết nối Internet trên máy chạy bot và xem `bot_service.err.log` (macOS) hoặc `bot_service.log` (Windows) trong thư mục dữ liệu. Khi mất kết nối Telegram, bot thử kết nối lại tự động.
+
 ## Tính năng
 
 | Tính năng | macOS | Windows |

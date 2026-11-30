@@ -2062,68 +2062,38 @@ def parse_and_execute_nl(text: str, chat_id: int = 0) -> dict:
         sr = _smart_search_reply(find_match.group(1), chat_id)
         if sr.get("matches"):
             LAST_CONTEXT.setdefault(chat_id, {})["last_item"] = sr["matches"][0]["name"]
-        if "Không tìm thấy mục nào" not in sr.get("reply", ""):
-            return sr
+        return sr
 
     # 9. Trí tuệ nhân tạo Gemini tích hợp sẵn:
     #    - Dịch mọi ngữ cảnh nói tự nhiên / tiếng lóng / nối tiếp câu trước sang chuẩn lệnh máy (CMD:)
     #    - Hoặc trò chuyện tự nhiên "trên trời dưới đất" (CHAT:)
-    # Nếu người dùng gõ trực tiếp mã dự án / tên file ngắn (vd: "psc hằng cần", "2510") không chứa từ khoá tán gẫu
-    chat_indicators = {
-        "chao", "hello", "hi", "alo", "oi", "ban", "em", "anh", "tao", "may", "ai",
-        "sao", "gi", "nao", "khong", "ha", "nhi", "ke", "viet", "tu", "van", "hoi",
-        "buon", "vui", "met", "chan", "dep", "xau", "thoi", "tiet", "an", "uong",
-        "gui", "share", "chuyen", "up", "tim", "note", "lich",
-    }
-    words_norm = [w for w in re.split(r"[^a-z0-9]+", t_norm) if w]
-    if (
-        1 <= len(words_norm) <= 4
-        and not t.startswith("/")
-        and not any(w in chat_indicators for w in words_norm)
-        and "?" not in t
+    # Project and file references can be resolved locally without an AI request.
+    if not is_knowledge_search and not t.startswith("/") and len(t.split()) <= 5 and re.search(
+        r"(?:^\d{3,}\b|\.(?:mp4|mov|mxf|prproj|pdf|jpg|png|zip|docx)$)", t, re.IGNORECASE
     ):
-        sr = _smart_search_reply(t, chat_id)
-        if sr.get("handled") and "Không tìm thấy mục nào" not in sr.get("reply", ""):
-            if sr.get("matches"):
-                LAST_CONTEXT.setdefault(chat_id, {})["last_item"] = sr["matches"][0]["name"]
-            return sr
+        return _smart_search_reply(t, chat_id)
+
+    if t.startswith("/"):
+        return {"handled": True, "reply": "Lệnh này chưa có. Nhắn /help để xem các lệnh được hỗ trợ."}
+    if t_norm in ("chao", "xin chao", "hello", "hi", "alo", "ping"):
+        return {"handled": True, "reply": "MediaTeleBot đang trực tuyến. Nhắn /help để xem lệnh hoặc /ai kèm câu hỏi để hỏi Gemini."}
+    return ask_gemini(t, chat_id)
+
+
+def ask_gemini(text: str, chat_id: int) -> dict:
+    import llm_intent
 
     try:
-        import llm_intent
-        gem_res = llm_intent.process_with_gemini(
-            t,
-            chat_id=chat_id,
-        )
-    except Exception:
-        gem_res = None
-
-    if gem_res:
-        if gem_res.get("mode") == "cmd":
-            canonical = (gem_res.get("command") or "").strip()
-            if canonical and canonical.lower() != t.lower():
-                return {"handled": True, "reply": f"Gemini gợi ý lệnh này. Kiểm tra và tự gửi nếu đúng ý bạn:\n{canonical}"}
-        elif gem_res.get("mode") == "chat" and gem_res.get("reply"):
-            return {"handled": True, "reply": gem_res["reply"]}
-
-    # Dự phòng nếu không có mạng tới Gemini nhưng câu ngắn khớp tên file trên máy/Drive
-    if 1 <= len(t.split()) <= 7 and not t.startswith("/"):
-        sr = _smart_search_reply(t, chat_id)
-        if sr.get("handled") and "Không tìm thấy mục nào" not in sr.get("reply", ""):
-            if sr.get("matches"):
-                LAST_CONTEXT.setdefault(chat_id, {})["last_item"] = sr["matches"][0]["name"]
-            return sr
-
-    return {
-        "handled": True,
-        "reply": (
-            f"🤔 Tôi chưa hiểu rõ câu lệnh: \"{t}\"\n\n"
-            f"💡 Bạn có thể nhắn tự nhiên hoặc trò chuyện bất kỳ chủ đề gì, ví dụ:\n"
-            f"• \"Up file test trong phim xong lên drive\"\n"
-            f"• \"Lấy link psc hằng cần gửi qua zalo cho Hoàng Dựng\"\n"
-            f"• \"Note lịch 20/12 quay phóng sự cưới\"\n"
-            f"• \"Kiểm tra file psc hằng cần nặng bao nhiêu\""
-        ),
-    }
+        result = llm_intent.process_with_gemini(text, chat_id=chat_id)
+    except llm_intent.GeminiUnavailable as exc:
+        return {"handled": True, "reply": exc.reply}
+    if result and result.get("mode") == "cmd":
+        canonical = (result.get("command") or "").strip()
+        if canonical and canonical.casefold() != text.casefold():
+            return {"handled": True, "reply": f"Gemini gợi ý lệnh này. Kiểm tra rồi gửi lại nếu đúng ý bạn:\n{canonical}"}
+    elif result and result.get("mode") == "chat" and result.get("reply"):
+        return {"handled": True, "reply": result["reply"]}
+    return {"handled": True, "reply": "Chưa xác định được yêu cầu. Hãy mô tả rõ hơn hoặc nhắn /help."}
 
 
 LOCAL_CALENDAR_PATH = BASE_DIR / "local_calendar.json"
@@ -2548,10 +2518,10 @@ def _token_score(qt: str, name_tokens: list[str], name_norm: str) -> float:
     return 0.0
 
 
-def smart_search(raw_query: str, limit: int = 12) -> tuple[list[dict], list[str]]:
+def smart_search(raw_query: str, limit: int = 12) -> tuple[list[dict], bool]:
     """
     Search configured media directories and mounted drives.
-    Returns (results sorted by relevance, query_tokens). Each result has path/name/is_dir/score/exact.
+    Return ranked matches and whether the traversal stopped at its time limit.
     """
     import time as _time
 
@@ -2561,7 +2531,7 @@ def smart_search(raw_query: str, limit: int = 12) -> tuple[list[dict], list[str]
     q_norm = strip_accents(q)
     q_tokens = [w for w in re.split(r"[^a-z0-9]+", q_norm) if w and w not in SEARCH_STOPWORDS]
     if not q_tokens:
-        return [], []
+        return [], False
 
     results: dict[str, dict] = {}
     seen_dirs: set[str] = set()
@@ -2590,13 +2560,19 @@ def smart_search(raw_query: str, limit: int = 12) -> tuple[list[dict], list[str]
                 "score": final, "exact": avg >= 0.85 and matched == len(q_tokens),
             }
 
+    partial = False
+    deadline = _time.monotonic() + 4
     for root, max_depth, budget in _search_priority_roots():
+        if _time.monotonic() >= deadline:
+            partial = True
+            break
         if not root.exists():
             continue
         bonus = 0.15 if (root.name.lower() in priority_names) else 0.0
-        t0 = _time.time()
+        root_deadline = min(deadline, _time.monotonic() + budget)
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-            if _time.time() - t0 > budget:
+            if _time.monotonic() >= root_deadline:
+                partial = True
                 break
             real = os.path.realpath(dirpath)
             if real in seen_dirs:
@@ -2616,7 +2592,7 @@ def smart_search(raw_query: str, limit: int = 12) -> tuple[list[dict], list[str]
                     consider(Path(dirpath) / f, False, bonus)
 
     ranked = sorted(results.values(), key=lambda r: (-r["score"], len(r["path"])))
-    return ranked[:limit], q_tokens
+    return ranked[:limit], partial
 
 
 def _smart_search_reply(raw_query: str, chat_id: int = 0) -> dict:
@@ -2720,12 +2696,15 @@ def _smart_search_reply(raw_query: str, chat_id: int = 0) -> dict:
                 matches.append({"path": m["path"], "name": m["name"], "is_dir": bool(m.get("is_dir"))})
         return {"handled": True, "reply": "\n".join(lines), "matches": matches}
 
-    results, q_tokens = smart_search(clean_q)
+    results, partial = smart_search(clean_q)
     trash_res = safe_fs.get_trash_items(clean_q, limit=3)
     trash_items = trash_res.get("items", []) if trash_res.get("ok") else []
 
     if not results and not gd_matches and not trash_items:
-        return {"handled": True, "reply": f"🔍 Không tìm thấy mục nào liên quan tới '{shown_q}' trên máy, ổ cứng hay Google Drive."}
+        message = f"🔍 Chưa thấy mục phù hợp với '{shown_q}' trong các vị trí đã quét."
+        if partial:
+            message += " Đã hết thời gian quét. Dùng /find kèm thư mục cụ thể để tìm sâu hơn."
+        return {"handled": True, "reply": message}
 
     if not results and not gd_matches and trash_items:
         lines = [
@@ -2746,6 +2725,8 @@ def _smart_search_reply(raw_query: str, chat_id: int = 0) -> dict:
             LAST_CONTEXT.setdefault(chat_id, {})["last_item"] = results[0]["name"]
 
     lines = [f"🔍 KẾT QUẢ TÌM KIẾM cho '{shown_q}':\n"]
+    if partial:
+        lines.append("Kết quả một phần do đã hết thời gian quét.")
     matches = []
 
     if gd_matches:

@@ -14,20 +14,121 @@ import datetime
 import json
 import os
 import re
+import threading
+import time
+import urllib.error
+from concurrent.futures import Future
 import urllib.request
 from pathlib import Path
 
 from runtime import CONFIG_PATH, open_https as _urlopen_robust, read_config
 
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-FALLBACK_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
-    "gemini-2.5-flash-lite",
-    "gemini-flash-lite-latest",
-    "gemini-2.0-flash",
-]
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODELS = ("gemini-3.1-flash-lite",)
+RETIRED_MODELS = {"gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"}
+AI_DEADLINE = 8.0
+AI_SLOTS = threading.BoundedSemaphore(2)
+
+
+class GeminiUnavailable(Exception):
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+    @property
+    def reply(self) -> str:
+        return {
+            "key": "Gemini chưa có API key hợp lệ. Kiểm tra trong MediaTeleBot trên máy chạy bot.",
+            "quota": "Gemini đang giới hạn lượt gọi hoặc đã hết hạn mức. Bạn vẫn có thể dùng /help và các lệnh trực tiếp.",
+            "blocked": "Gemini không trả lời được nội dung này. Hãy diễn đạt lại câu hỏi.",
+            "model": "Tài khoản Gemini chưa truy cập được model. Kiểm tra quyền model trong Google AI Studio.",
+            "timeout": "Gemini phản hồi quá chậm. Hãy thử lại hoặc dùng /help để xem các lệnh chạy trực tiếp.",
+            "network": "Chưa kết nối được Gemini. Kiểm tra mạng hoặc thử lại sau.",
+        }[self.reason]
+
+
+def _generate(body: dict, keys: list[str], model: str) -> str:
+    if not keys:
+        raise GeminiUnavailable("key")
+    slots = AI_SLOTS
+    if not slots.acquire(blocking=False):
+        raise GeminiUnavailable("timeout")
+    result = Future()
+    deadline = time.monotonic() + AI_DEADLINE
+
+    def run():
+        try:
+            result.set_result(_try_generate(body, keys, model, deadline))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            slots.release()
+
+    threading.Thread(target=run, name="gemini-http", daemon=True).start()
+    try:
+        return result.result(timeout=AI_DEADLINE)
+    except TimeoutError:
+        raise GeminiUnavailable("timeout") from None
+
+
+def _try_generate(body: dict, keys: list[str], model: str, deadline: float) -> str:
+    attempts = 0
+    reason = "network"
+    payload = json.dumps(body).encode("utf-8")
+    for key in keys:
+        for selected in dict.fromkeys((model, DEFAULT_MODEL, *FALLBACK_MODELS)):
+            remaining = deadline - time.monotonic()
+            if attempts >= 3 or remaining <= 0.15:
+                raise GeminiUnavailable(reason if remaining > 0.15 else "timeout")
+            attempts += 1
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{selected}:generateContent"
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+            try:
+                with _urlopen_robust(req, timeout=min(5, remaining)) as response:
+                    data = json.loads(response.read(512 * 1024))
+            except urllib.error.HTTPError as exc:
+                code = exc.code
+                with exc:
+                    try:
+                        error_data = json.loads(exc.read(65536)).get("error", {})
+                    except (AttributeError, OSError, ValueError):
+                        error_data = {}
+                error_reasons = {item.get("reason") for item in error_data.get("details", []) if isinstance(item, dict)}
+                if code in (401, 403) or "API_KEY_INVALID" in error_reasons:
+                    reason = "key"
+                    break
+                if code == 429:
+                    reason = "quota"
+                    continue
+                if code in (400, 404, 410):
+                    if reason != "quota":
+                        reason = "model"
+                    continue
+                if code in (408, 500, 502, 503, 504):
+                    reason = "network"
+                    continue
+                raise GeminiUnavailable("network") from None
+            except (TimeoutError, urllib.error.URLError) as exc:
+                error = getattr(exc, "reason", exc)
+                reason = "timeout" if isinstance(error, TimeoutError) else "network"
+                if reason == "network":
+                    raise GeminiUnavailable(reason) from None
+                continue
+            except (OSError, ValueError):
+                raise GeminiUnavailable("network") from None
+
+            candidates = data.get("candidates") or []
+            if data.get("promptFeedback", {}).get("blockReason") or (
+                candidates and candidates[0].get("finishReason") in ("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT")
+            ):
+                raise GeminiUnavailable("blocked")
+            parts = (candidates[0].get("content") or {}).get("parts", []) if candidates else []
+            answer = "".join(part.get("text", "") for part in parts if not part.get("thought")).strip()
+            if answer:
+                return answer
+            reason = "network"
+    raise GeminiUnavailable(reason)
 
 
 # Lưu lịch sử hội thoại ngắn theo từng người dùng để hiểu ngữ cảnh nối tiếp
@@ -177,7 +278,7 @@ def _get_keys_and_model() -> tuple[list[str], str]:
             if cfg_k and cfg_k not in keys:
                 keys.append(cfg_k)
             model = cfg.get("gemini_model") or DEFAULT_MODEL
-            if model == "gemini-3.1-flash-lite":
+            if model in RETIRED_MODELS or not re.fullmatch(r"gemini-[a-z0-9.-]+", model):
                 model = DEFAULT_MODEL
     except Exception:
         pass
@@ -195,12 +296,9 @@ def process_with_gemini(
       {"mode": "cmd", "command": "<canonical_command>"}
     or:
       {"mode": "chat", "reply": "<natural_conversation_reply>"}
-    or None if API is unreachable.
+    Raises GeminiUnavailable if the provider cannot produce an answer.
     """
     keys, model = _get_keys_and_model()
-    if not keys:
-        return None
-
     today = datetime.date.today()
     weekdays = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"]
 
@@ -230,29 +328,7 @@ def process_with_gemini(
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": 800},
     }
 
-    models = [model] + [m for m in FALLBACK_MODELS if m != model]
-    raw_resp = ""
-    for api_key in keys:
-        for mdl in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-            )
-            try:
-                with _urlopen_robust(req, timeout=15) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                raw_resp = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if raw_resp:
-                    break
-            except Exception:
-                continue
-        if raw_resp:
-            break
-
-    if not raw_resp:
-        return None
+    raw_resp = _generate(body, keys, model)
 
     cleaned = raw_resp.strip()
     first_line = cleaned.splitlines()[0].strip().strip("`\"'")
@@ -285,7 +361,10 @@ def process_with_gemini(
 
 def rewrite_to_command(user_text: str) -> str | None:
     """Backward-compatible helper returning only a canonical command string or None."""
-    res = process_with_gemini(user_text)
+    try:
+        res = process_with_gemini(user_text)
+    except GeminiUnavailable:
+        return None
     if res and res.get("mode") == "cmd":
         return res.get("command")
     return None
@@ -314,24 +393,7 @@ def _call_gemini_vision(image_path: str, prompt_text: str, max_tokens: int = 500
         ],
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens},
     }
-    models = [model] + [m for m in FALLBACK_MODELS if m != model]
-    for api_key in keys:
-        for mdl in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(body).encode("utf-8"),
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-            )
-            try:
-                with _urlopen_robust(req, timeout=22) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                if txt:
-                    return txt
-            except Exception:
-                continue
-    return None
+    return _generate(body, keys, model)
 
 
 def locate_ui_element_on_screen(image_path: str, target_desc: str) -> dict:
@@ -356,7 +418,12 @@ def locate_ui_element_on_screen(image_path: str, target_desc: str) -> dict:
         "- Nếu không nhìn thấy trên màn hình hiện tại: "
         "{\"found\": false, \"reason\": \"<lý do ngắn gọn bằng tiếng Việt>\"}"
     )
-    raw = _call_gemini_vision(image_path, prompt, max_tokens=250)
+    if not read_config().get("gemini_vision_enabled"):
+        return {"found": False, "reason": "AI Vision đang tắt trong MediaTeleBot trên máy chủ."}
+    try:
+        raw = _call_gemini_vision(image_path, prompt, max_tokens=250)
+    except GeminiUnavailable as exc:
+        return {"found": False, "reason": exc.reply}
     if not raw:
         return {"found": False, "reason": "Không thể kết nối AI Vision để phân tích màn hình."}
 
@@ -406,4 +473,9 @@ def analyze_screen_with_gemini(image_path: str, question: str) -> str | None:
         "Hãy trả lời ngắn gọn, súc tích, chính xác bằng tiếng Việt (3-6 dòng) về những gì thực tế đang hiển thị trên màn hình "
         "(tên app đang mở, tiến độ render/tải lên nếu có, thông báo lỗi, nội dung chính)."
     )
-    return _call_gemini_vision(image_path, prompt, max_tokens=500)
+    if not read_config().get("gemini_vision_enabled"):
+        return "AI Vision đang tắt trong MediaTeleBot trên máy chủ."
+    try:
+        return _call_gemini_vision(image_path, prompt, max_tokens=500)
+    except GeminiUnavailable as exc:
+        return exc.reply
