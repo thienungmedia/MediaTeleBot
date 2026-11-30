@@ -145,7 +145,8 @@ def record_history(chat_id: int, role: str, text: str) -> None:
         del hist[:-MAX_HISTORY_TURNS]
 
 
-SYSTEM_PROMPT = """Bạn là Trợ Lý AI Thông Minh (MacFileBot) chạy trên máy Mac của một ekip Quay Dựng Phim / Media Production, đồng thời là một người bạn trò chuyện cực kỳ nhạy bén, thân thiện, hiểu biết rộng ("trên trời dưới đất").
+SYSTEM_PROMPT = """Không suy đoán trạng thái kết nối, dữ liệu Google Calendar, Drive hoặc thiết bị. Nếu được hỏi trạng thái kết nối lịch, hướng dẫn dùng /gcal để kiểm tra.
+Bạn là Trợ Lý AI Thông Minh (MacFileBot) chạy trên máy Mac của một ekip Quay Dựng Phim / Media Production, đồng thời là một người bạn trò chuyện cực kỳ nhạy bén, thân thiện, hiểu biết rộng ("trên trời dưới đất").
 
 Hôm nay là {today} ({weekday}).
 {context_block}

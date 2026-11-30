@@ -23,6 +23,7 @@ import pairing
 import updater
 
 import gcal_bridge
+import google_calendar
 import mac_remote
 import safe_fs
 from safe_fs import (
@@ -436,19 +437,50 @@ def format_dir_view(path_str: str, chat_id: int) -> tuple[str, dict]:
 
 def _send_gcal_setup_guide(client: TelegramClient, chat_id: int) -> None:
     status = gcal_bridge.get_calendar_sync_status()
-    lines = ["Cấu hình lịch trên máy chạy MediaTeleBot."]
+    lines = []
+    if status["oauth_granted"]:
+        try:
+            google_calendar.probe(load_config())
+        except google_calendar.CalendarConnectionError as exc:
+            lines.append(str(exc))
+        else:
+            lines.append("✅ Đã kiểm tra kết nối trực tiếp với lịch Google chính.")
+    elif status["has_webhook"]:
+        lines.append("Đang cấu hình dùng Google Apps Script.")
+    elif status["macos_calendar"]:
+        lines.append(f"Đang cấu hình đọc qua app Lịch trên Mac: {status['macos_calendar']}")
+    else:
+        lines.append("Bot đang đọc lịch cục bộ. Chưa kết nối trực tiếp Google Calendar.")
+    if not status["oauth_configured"]:
+        lines.append("Lần đầu, mở MediaTeleBot trên máy chạy bot và nhập OAuth Desktop JSON trong Drive, lịch & Gemini.")
     if status["legacy_webhook"]:
         lines.append("Phát hiện URL Apps Script kiểu cũ. Hãy vô hiệu hóa deployment đó trong Google Apps Script.")
-    if status["has_webhook"]:
-        lines.append("Đã cấu hình kết nối Google Apps Script có khóa.")
-    elif status["macos_calendar"]:
-        lines.append(f"Lịch trên macOS đã chọn: {status['macos_calendar']}")
-    else:
-        lines.append("Đang dùng lịch lưu cục bộ.")
-    kb = [[{"text": "Lấy mã Google Apps Script", "callback_data": "gcal_show_script"}]]
+    kb = [[{"text": "Đăng nhập Google Calendar", "callback_data": "gcal_oauth"}],
+          [{"text": "Dùng Google Apps Script", "callback_data": "gcal_show_script"}]]
     if IS_MAC:
         kb.append([{"text": "Mở Tài khoản Internet trên Mac", "callback_data": "gcal_open_mac_accounts"}])
     client.send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb})
+
+
+def _send_google_login(client: TelegramClient, cfg: dict, chat_id: int) -> None:
+    def report(message):
+        try:
+            current = load_config()
+            if current.get("owner_id") == chat_id and current.get("bot_token") == cfg.get("bot_token"):
+                client.send_message(chat_id, message)
+        except Exception:
+            pass
+
+    try:
+        url = google_calendar.begin_authorization(report, owner_id=chat_id)
+    except google_calendar.CalendarConnectionError as exc:
+        client.send_message(chat_id, str(exc))
+        return
+    client.send_message(
+        chat_id,
+        "Mở liên kết trên chính máy đang chạy MediaTeleBot. Liên kết hết hạn sau 5 phút.",
+        reply_markup={"inline_keyboard": [[{"text": "Đăng nhập và cấp quyền Google", "url": url}]]},
+    )
 
 
 def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
@@ -497,7 +529,7 @@ def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
         client.send_message(chat_id, "Máy này đã gắn với tài khoản Telegram của bạn.")
         return
 
-    if re.search(r"(?:^/(?:gemini|gcal)\s+|AIza[0-9A-Za-z_-]{35}|[0-9]{6,16}:[A-Za-z0-9_-]{30,70}|https://script\.google\.com/)", text, re.IGNORECASE):
+    if re.search(r"(?:^/gemini\s+|AIza[0-9A-Za-z_-]{35}|[0-9]{6,16}:[A-Za-z0-9_-]{30,70}|https://script\.google\.com/)", text, re.IGNORECASE):
         client.send_message(chat_id, "Hãy nhập khóa Gemini và thông tin kết nối lịch trực tiếp trên máy chủ. Nếu đã dán khóa vào Telegram, hãy thu hồi khóa đó.")
         return
 
@@ -543,6 +575,17 @@ def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
         client.send_message(chat_id, view_text, reply_markup=kb)
         return
 
+
+    normalized = safe_fs.strip_accents(text)
+    if text.lower() == "/gcal connect":
+        _send_google_login(client, cfg, chat_id)
+        return
+
+    if (re.search(r"google calendar|lich google|google lich", normalized)
+            and re.search(r"ket noi|dong bo|dang nhap|cap quyen|tai khoan", normalized)
+            and not re.search(r"^(?:note|ghi|tao|them)\s", normalized)):
+        _send_gcal_setup_guide(client, chat_id)
+        return
 
     if text.strip().lower() in (
         "/gcal", "cài đặt lịch google", "cai dat lich google",
@@ -937,6 +980,10 @@ def handle_callback(client: TelegramClient, cfg: dict, cb: dict, *, acknowledge:
             res.get("reply") or res.get("error", ""),
             reply_markup={"inline_keyboard": kb},
         )
+        return
+
+    if data == "gcal_oauth":
+        _send_google_login(client, cfg, chat_id)
         return
 
     if data == "gcal_setup_guide":

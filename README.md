@@ -42,6 +42,20 @@ Nhắn `/ping` để kiểm tra phiên bản và kết nối Telegram. Nhắn `/
 
 ## Lịch
 
+### Đăng nhập Google Calendar trực tiếp bằng OAuth
+
+MediaTeleBot tự đọc và ghi sự kiện cả ngày vào lịch chính của tài khoản Google đã cấp quyền, trên Mac hoặc Windows. Mỗi bản cài dùng OAuth Desktop Client do chủ bot cấu hình một lần.
+
+1. Trong [Google Cloud Console](https://console.cloud.google.com/), chọn hoặc tạo project rồi bật **Google Calendar API**. Thiết lập Google Auth Platform. Nếu dùng **External / Testing**, thêm tài khoản Google của bạn vào danh sách **Test users**.
+2. Trong **Clients**, tạo OAuth Client loại **Desktop app** và tải JSON. File này chỉ dùng trên máy chạy bot.
+3. Mở MediaTeleBot → **Drive, lịch & Gemini** → **Nhập OAuth Desktop JSON**. Chọn **Đăng nhập Google Calendar**, hoặc nhắn `/gcal` trong chat riêng Telegram rồi bấm nút đăng nhập.
+4. Hoàn tất trong trình duyệt **trên cùng máy đang chạy bot**, chọn tài khoản Google cần dùng và cấp quyền. Liên kết hết hạn sau 5 phút.
+5. Nhắn `/gcal` để kiểm tra. Dùng `note lịch 20/12 quay sự kiện` hoặc `check lịch 20/12`. Các note đã lưu cục bộ trước đó có thể mở trên Google bằng nút lưu riêng, để tránh tạo trùng.
+
+Google có thể hết hạn quyền sau 7 ngày nếu project External vẫn ở chế độ Testing. Một ứng dụng chia sẻ OAuth Client cho công chúng có thể cần Google xác minh quyền nhạy cảm. Muốn thu hồi quyền tại Google, dùng trang [Kết nối của bên thứ ba](https://myaccount.google.com/connections).
+
+### Các cách kết nối khác
+
 Mặc định, bot lưu sự kiện cục bộ. Trên macOS, nhập đúng tên lịch trong MediaTeleBot để dùng Calendar.app đã cấu hình. Nếu dùng Google Calendar hai chiều trên Mac hoặc Windows, mở `/gcal` và lấy mã Apps Script.
 
 1. Tạo dự án Apps Script mới. Dán mã mà bot cung cấp. Đặt múi giờ dự án giống lịch Google của bạn.

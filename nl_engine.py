@@ -2171,13 +2171,24 @@ def _format_gcal_note_reply(
         detail = f"Âm lịch {lunar_label} → {detail}"
     if method == "uncertain":
         reply = f"Chưa xác nhận được sự kiện đã lưu: {detail}\nKiểm tra trong lịch trước khi thử lại."
+        if res.get("error"):
+            reply += "\n" + res["error"]
     elif method == "local":
-        return {"handled": True, "reply": f"Đã lưu vào lịch của bot: {detail}", "reply_markup": {
-            "inline_keyboard": [[{"text": "Mở Google Calendar để lưu thêm", "url": _build_gcal_template_url(event_summary, d, d_end)}]]
+        return {"handled": True, "reply": f"Đã lưu cục bộ: {detail}\nKết nối Google để các lệnh note tiếp theo tự ghi vào Google Calendar.", "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "Đăng nhập Google Calendar", "callback_data": "gcal_oauth"}],
+                [{"text": "Lưu riêng sự kiện này trên Google", "url": _build_gcal_template_url(event_summary, d, d_end)}],
+            ]
         }}
     else:
         location = res.get("calendar") or "Google Calendar"
         reply = f"Đã ghi lịch ({location}): {detail}"
+        if method == "google_oauth":
+            event_url = res.get("event_url") or ""
+            if event_url.startswith("https://calendar.google.com/") or event_url.startswith("https://www.google.com/calendar/"):
+                return {"handled": True, "reply": reply, "reply_markup": {
+                    "inline_keyboard": [[{"text": "Mở sự kiện vừa lưu", "url": event_url}]]
+                }}
         if method == "macos_calendar":
             reply += "\nHãy kiểm tra trạng thái đồng bộ với Google trong Lịch trên Mac."
     return {"handled": True, "reply": reply}
@@ -2433,12 +2444,16 @@ def _try_calendar_query(t: str) -> dict | None:
     start, end, label = rng
     s_iso = datetime.datetime.combine(start, datetime.time()).astimezone().isoformat()
     e_iso = datetime.datetime.combine(end + datetime.timedelta(days=1), datetime.time()).astimezone().isoformat()
-    remote_failed = False
+    status = gcal_bridge.get_calendar_sync_status()
+    remote_configured = status["oauth_granted"] or status["has_webhook"] or bool(status["macos_calendar"])
+    notice = "" if remote_configured else "Chưa kết nối Google Calendar. Đang xem lịch cục bộ của bot. Dùng /gcal để kết nối."
     try:
         events = gcal_bridge.list_events(s_iso, e_iso)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        import google_calendar
         events = []
-        remote_failed = True
+        reason = str(exc) if isinstance(exc, google_calendar.CalendarConnectionError) else "Chưa đọc được lịch đã kết nối."
+        notice = reason + " Đang xem lịch cục bộ của bot."
 
     # Gộp thêm các sự kiện local chưa có trên cloud (tránh trùng theo tiêu đề + ngày bắt đầu)
     local_evs = _load_local_calendar_events(start, end)
@@ -2460,8 +2475,8 @@ def _try_calendar_query(t: str) -> dict | None:
 
     events = [e for e in events if e.get("status") != "cancelled"]
     if not events:
-        reply = "Chưa đọc được lịch đã kết nối. Bot cũng không có lịch lưu cục bộ." if remote_failed else f"📅 {label}: chưa có sự kiện."
-        return {"handled": True, "reply": reply}
+        reply = f"📅 {label}: chưa có sự kiện."
+        return {"handled": True, "reply": f"{notice}\n{reply}" if notice else reply}
 
     items = []
     for ev in events:
@@ -2472,8 +2487,8 @@ def _try_calendar_query(t: str) -> dict | None:
         items.append((key, tlabel, ev.get("summary") or "(không tiêu đề)"))
     items.sort()
     lines = [f"📅 {label}: có {len(items)} sự kiện\n"]
-    if remote_failed:
-        lines.append("Chưa đọc được lịch đã kết nối. Dưới đây là các sự kiện lưu trong bot.")
+    if notice:
+        lines.insert(0, notice)
     for i, (_, tlabel, title) in enumerate(items, 1):
         lines.append(f"{i}. {tlabel}\n    {title}")
     return {"handled": True, "reply": "\n".join(lines)}
