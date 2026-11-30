@@ -34,6 +34,23 @@ class CalendarOAuthTests(unittest.TestCase):
             self.assertNotIn("google_oauth_grant", cfg)
             self.assertTrue(gc.client_ready(cfg))
 
+    def test_shared_client_does_not_fall_back_to_another_accounts_grant(self):
+        cfg = {"owner_id": 12, "bot_token": "100:example"}
+        shared = {"id": "shared-1", "secret": "dummy-value"}
+        with patch.object(gc, "shared_client", return_value=shared):
+            self.assertTrue(gc.client_ready(cfg))
+            self.assertFalse(gc.authorized(cfg))
+            grant = {"owner": 12, "bot": "100", "refresh_token": "fixture", "client_id": "shared-1"}
+            cfg["google_oauth_grant"] = grant
+            self.assertTrue(gc.authorized(cfg))
+            self.assertFalse(gc.authorized(dict(cfg, owner_id=32)))
+            grant["client_id"] = "different-client"
+            self.assertFalse(gc.authorized(cfg))
+            grant.pop("client_id")
+            self.assertFalse(gc.authorized(cfg))
+            cfg["google_oauth_client"] = {"id": "personal", "secret": "fixture"}
+            self.assertTrue(gc.authorized(cfg))
+
     def test_grant_is_bound_to_paired_owner_and_bot(self):
         cfg = config()
         self.assertTrue(gc.authorized(cfg))

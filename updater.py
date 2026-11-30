@@ -7,7 +7,7 @@ import urllib.error
 
 from runtime import open_https
 
-CURRENT_VERSION = "1.9.0"
+CURRENT_VERSION = "1.9.1"
 RELEASES_URL = "https://github.com/thienungmedia/MediaTeleBot/releases"
 RELEASE_API = "https://api.github.com/repos/thienungmedia/MediaTeleBot/releases/latest"
 

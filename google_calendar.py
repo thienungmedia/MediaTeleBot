@@ -15,13 +15,15 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runtime import edit_config, open_https, read_config
+from runtime import SOURCE_DIR, edit_config, open_https, read_config
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
 SESSION_SECONDS = 300
+SHARED_CLIENT_FILENAME = "google_oauth_desktop.json"
+SHARED_CLIENT_PATH = SOURCE_DIR / SHARED_CLIENT_FILENAME
 _session_lock = threading.Lock()
 _active = False
 _access_lock = threading.Lock()
@@ -37,32 +39,60 @@ def _binding(cfg: dict) -> tuple[int | None, str]:
     return cfg.get("owner_id"), token.partition(":")[0]
 
 
+def parse_desktop_client(raw: bytes | str) -> dict:
+    try:
+        if len(raw) > 65536:
+            raise ValueError
+        client = json.loads(raw)["installed"]
+        client_id, secret = client["client_id"], client["client_secret"]
+        if not re.fullmatch(r"[\w.-]+\.apps\.googleusercontent\.com", client_id) or not re.fullmatch(r"[\w-]{8,256}", secret):
+            raise ValueError
+    except (KeyError, AttributeError, TypeError, ValueError):
+        raise CalendarConnectionError("Cần JSON OAuth Client loại Desktop app tải từ Google Cloud.") from None
+    return {"id": client_id, "secret": secret}
+
+
+def shared_client() -> dict:
+    try:
+        with SHARED_CLIENT_PATH.open("rb") as stream:
+            return parse_desktop_client(stream.read(65537))
+    except (CalendarConnectionError, OSError):
+        return {}
+
+
+def _personal_client(cfg: dict) -> dict:
+    client = cfg.get("google_oauth_client")
+    return client if isinstance(client, dict) and client.get("id") and client.get("secret") else {}
+
+
+def _effective_client(cfg: dict) -> dict:
+    return _personal_client(cfg) or shared_client()
+
+
 def client_ready(cfg: dict) -> bool:
-    client = cfg.get("google_oauth_client") or {}
-    return bool(client.get("id") and client.get("secret"))
+    return bool(_effective_client(cfg))
 
 
 def authorized(cfg: dict) -> bool:
     grant = cfg.get("google_oauth_grant") or {}
     owner, bot_id = _binding(cfg)
-    return bool(client_ready(cfg) and owner and bot_id
-                and grant.get("owner") == owner and grant.get("bot") == bot_id
-                and grant.get("refresh_token"))
+    client = _effective_client(cfg)
+    grant_client = grant.get("client_id")
+    # Older releases only stored personal clients. Keep their existing consent.
+    if not grant_client and _personal_client(cfg):
+        grant_client = client.get("id")
+    return bool(client and owner and bot_id and grant_client == client["id"]
+                and grant.get("owner") == owner and grant.get("bot") == bot_id and grant.get("refresh_token"))
 
 
 def import_desktop_client(path: Path) -> None:
     try:
         with path.open("rb") as stream:
-            document = json.loads(stream.read(65536))
-        client = document.get("installed") or {}
-        client_id, secret = client.get("client_id", ""), client.get("client_secret", "")
-        if not re.fullmatch(r"[\w.-]+\.apps\.googleusercontent\.com", client_id) or not re.fullmatch(r"[\w-]{8,256}", secret):
-            raise ValueError
-    except (AttributeError, TypeError, ValueError, OSError):
-        raise CalendarConnectionError("Chọn file JSON OAuth Client loại Desktop app tải từ Google Cloud.") from None
+            credentials = parse_desktop_client(stream.read(65537))
+    except OSError:
+        raise CalendarConnectionError("Chưa đọc được file OAuth Desktop JSON đã chọn.") from None
 
     def apply(cfg):
-        credentials = {"id": client_id, "secret": secret}
         if cfg.get("google_oauth_client") != credentials:
             cfg.pop("google_oauth_grant", None)
         cfg["google_oauth_client"] = credentials
@@ -142,7 +172,7 @@ def _access(cfg: dict, *, force: bool = False) -> str:
     global _access_cache
     if not authorized(cfg):
         raise CalendarConnectionError("Chưa kết nối Google Calendar. Dùng /gcal để đăng nhập.")
-    client = cfg["google_oauth_client"]
+    client = _effective_client(cfg)
     refresh = cfg["google_oauth_grant"]["refresh_token"]
     identity = (client["id"], refresh)
     with _access_lock:
@@ -219,9 +249,9 @@ def begin_authorization(on_result, *, owner_id: int | None = None) -> str:
         raise CalendarConnectionError("Quyền chủ bot đã thay đổi.")
     if not binding[0] or not binding[1]:
         raise CalendarConnectionError("Hãy ghép cặp chủ bot Telegram trước.")
-    if not client_ready(cfg):
-        raise CalendarConnectionError("Chưa có OAuth Client. Mở MediaTeleBot, vào Drive, lịch & Gemini và nhập file OAuth Desktop JSON.")
-    client = cfg["google_oauth_client"]
+    client = _effective_client(cfg)
+    if not client:
+        raise CalendarConnectionError("Bản cài này chưa có OAuth Client chung. Dùng bản GitHub đã tích hợp, hoặc nhập OAuth Desktop JSON riêng trong MediaTeleBot.")
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
     done = threading.Event()
     consumed = threading.Lock()
@@ -276,10 +306,11 @@ def begin_authorization(on_result, *, owner_id: int | None = None) -> str:
                     raise CalendarConnectionError("Google Calendar chưa chấp nhận quyền vừa cấp.") from None
 
                 def save(current):
-                    if _binding(current) != binding or current.get("google_oauth_client") != client or done.is_set() or time.monotonic() >= deadline:
+                    if _binding(current) != binding or _effective_client(current) != client or done.is_set() or time.monotonic() >= deadline:
                         raise CalendarConnectionError("Phiên đăng nhập đã hết hạn hoặc cấu hình đã thay đổi.")
                     current["google_oauth_grant"] = {
                         "refresh_token": token["refresh_token"], "owner": binding[0], "bot": binding[1],
+                        "client_id": client["id"],
                     }
 
                 edit_config(save)

@@ -44,7 +44,9 @@ Nhắn `/ping` để kiểm tra phiên bản và kết nối Telegram. Nhắn `/
 
 ### Đăng nhập Google Calendar trực tiếp bằng OAuth
 
-MediaTeleBot tự đọc và ghi sự kiện cả ngày vào lịch chính của tài khoản Google đã cấp quyền, trên Mac hoặc Windows. Mỗi bản cài dùng OAuth Desktop Client do chủ bot cấu hình một lần.
+MediaTeleBot tự đọc và ghi sự kiện cả ngày vào lịch chính của tài khoản Google đã cấp quyền, trên Mac hoặc Windows. Với bộ cài GitHub đã tích hợp OAuth Client chung, nhắn `/gcal` trong chat riêng, bấm **Đăng nhập Google Calendar** và mở link **trên máy đang chạy bot**. Mỗi người đăng nhập bằng tài khoản của họ. Bot giữ quyền truy cập trên máy đó.
+
+#### Dùng OAuth Client riêng khi chạy từ source
 
 1. Trong [Google Cloud Console](https://console.cloud.google.com/), chọn hoặc tạo project rồi bật **Google Calendar API**. Thiết lập Google Auth Platform. Nếu dùng **External / Testing**, thêm tài khoản Google của bạn vào danh sách **Test users**.
 2. Trong **Clients**, tạo OAuth Client loại **Desktop app** và tải JSON. File này chỉ dùng trên máy chạy bot.
@@ -62,6 +64,13 @@ Mặc định, bot lưu sự kiện cục bộ. Trên macOS, nhập đúng tên 
 2. Trong MediaTeleBot, chọn **Tạo và sao chép khóa Apps Script**. Lưu khóa đó trong **Project Settings → Script Properties** dưới tên `MEDIATELEBOT_SECRET`.
 3. Triển khai Web App với **Execute as Me** và quyền gọi Web App phù hợp để máy chạy bot kết nối. Khóa trong yêu cầu POST bảo vệ thao tác đọc và ghi. Nếu Workspace chặn triển khai, dùng Calendar.app hoặc lịch bot.
 4. Nhập URL `/exec` và khóa trong ứng dụng MediaTeleBot. Bấm **Kết nối Apps Script**. Nếu đã từng triển khai mẫu cũ của v1.7.2, tắt deployment cũ trong Google Apps Script.
+
+## Phát hành bộ cài có OAuth Client chung
+
+Bên phát hành tạo **một OAuth Desktop Client** cho MediaTeleBot trên Google Cloud, bật Calendar API và hoàn tất xác minh OAuth nếu phát hành rộng rãi. Scope được dùng cho lịch chính là `https://www.googleapis.com/auth/calendar.events.owned`.
+
+1. Lưu nội dung file JSON Desktop của **project phát hành** vào GitHub repository secret `GOOGLE_OAUTH_DESKTOP_JSON`. Dữ liệu này là cấu hình app desktop và sẽ được đóng gói trong ZIP công khai. Chỉ dùng JSON Desktop Client do Google cấp. Token tài khoản, service-account key, Gemini key và bot token phải giữ riêng.
+2. Chạy workflow **Publish MediaTeleBot release** trên nhánh `main`. Workflow kiểm tra có cấu hình hợp lệ trước khi phát ZIP. Bản cài đã nối bằng client riêng vẫn giữ kết nối của mình. Muốn chuyển sang client chung, chọn **Dùng OAuth Client chung** rồi đăng nhập lại.
 
 ## Build và kiểm thử
 

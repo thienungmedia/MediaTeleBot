@@ -14,6 +14,8 @@ concurrency: mediatelebot-release
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
+    env:
+      HAS_SHARED_OAUTH: ${{ secrets.GOOGLE_OAUTH_DESKTOP_JSON != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -25,13 +27,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Test and package
+      - name: Test
         run: |
           python -m unittest discover -s tests -v
           bash -n CaiDat.command
           bash -n CapNhat-Mac.command
-          python build_release.py
+      - name: Package with the shared OAuth desktop client
+        if: env.HAS_SHARED_OAUTH == 'true'
+        env:
+          GOOGLE_OAUTH_DESKTOP_JSON: ${{ secrets.GOOGLE_OAUTH_DESKTOP_JSON }}
+        run: python build_release.py --require-shared-oauth
+      - name: Waiting for the Google OAuth client
+        if: env.HAS_SHARED_OAUTH != 'true'
+        run: echo "::notice::A release with shared Google access requires the GOOGLE_OAUTH_DESKTOP_JSON secret."
       - name: Publish ZIP
+        if: env.HAS_SHARED_OAUTH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,6 +55,6 @@ jobs:
           gh release create "$tag" "$asset" --target "$GITHUB_SHA" --title "MediaTeleBot $tag" --latest --notes-file - <<'EOF'
           - Cập nhật bản đang chạy trên Mac: tải ZIP, giải nén, chạy `CapNhat-Mac.command`. Token, khóa Gemini và quyền chủ được giữ nguyên.
           - Cài mới: dùng `CaiDat.command` trên Mac hoặc `CaiDat-Windows.cmd` trên Windows. Cần Python 3.10 trở lên.
-          - Google Calendar: v1.9.0 hỗ trợ OAuth trực tiếp bằng Desktop Client do người dùng tạo. Xem cách kết nối trong README.
+          - Google Calendar: nhắn /gcal rồi bấm Đăng nhập Google Calendar và cấp quyền. Bản này đã có OAuth Client dùng chung.
           - Nút cập nhật trong bản 1.7.x dùng cơ chế tải mã cũ. Hãy chạy trình cập nhật trên máy đang chạy bot.
           EOF

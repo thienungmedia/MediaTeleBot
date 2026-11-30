@@ -452,7 +452,7 @@ def _send_gcal_setup_guide(client: TelegramClient, chat_id: int) -> None:
     else:
         lines.append("Bot đang đọc lịch cục bộ. Chưa kết nối trực tiếp Google Calendar.")
     if not status["oauth_configured"]:
-        lines.append("Lần đầu, mở MediaTeleBot trên máy chạy bot và nhập OAuth Desktop JSON trong Drive, lịch & Gemini.")
+        lines.append("Bản cài này chưa có OAuth Client chung. Bạn có thể cài bản tích hợp hoặc nhập OAuth Desktop JSON riêng trên máy chạy bot.")
     if status["legacy_webhook"]:
         lines.append("Phát hiện URL Apps Script kiểu cũ. Hãy vô hiệu hóa deployment đó trong Google Apps Script.")
     kb = [[{"text": "Đăng nhập Google Calendar", "callback_data": "gcal_oauth"}],
