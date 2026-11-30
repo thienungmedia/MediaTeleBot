@@ -197,5 +197,87 @@ class InfrastructureTests(unittest.TestCase):
         self.assertFalse(any(action.startswith(("rc_", "trash_", "apps_")) for action in data))
 
 
+class ResponseReliabilityTests(unittest.TestCase):
+    def test_slow_job_acknowledges_and_marshals_updates_in_order(self):
+        import threading
+        config = {"bot_token": "test", "owner_id": 17, "last_update_id": 0}
+        lock = threading.Lock()
+        started, release, second, callback_ack = (threading.Event() for _ in range(4))
+        client = Mock()
+        client.answer_callback.side_effect = lambda *_: callback_ack.set()
+        received = []
+        def snapshot():
+            with lock:
+                return config.copy()
+        def edit(change):
+            with lock:
+                result = change(config)
+                return result.copy() if isinstance(result, dict) else result
+        def message(_client, _cfg, msg):
+            received.append(msg["text"])
+            if msg["text"] == "slow":
+                started.set()
+                release.wait(5)
+            else:
+                second.set()
+        chat = {"type": "private", "id": 17}
+        sender = {"id": 17}
+        with patch.object(bot, "load_config", side_effect=snapshot), patch.object(bot, "update_config", side_effect=edit), patch.object(bot, "handle_message", side_effect=message), patch.object(bot, "handle_callback"):
+            worker = bot.UpdateWorker(client, "test", 0)
+            try:
+                first = {"update_id": 10, "message": {"chat": chat, "from": sender, "text": "slow"}}
+                self.assertTrue(worker.enqueue(first))
+                self.assertTrue(started.wait(2))
+                self.assertFalse(worker.enqueue(first))
+                self.assertTrue(worker.enqueue({"update_id": 11, "callback_query": {"id": "cb", "from": sender, "message": {"chat": chat}}}))
+                self.assertTrue(worker.enqueue({"update_id": 12, "message": {"chat": chat, "from": sender, "text": "second"}}))
+                self.assertTrue(callback_ack.wait(2))
+                self.assertEqual(snapshot()["last_update_id"], 11)
+                client.send_message.assert_any_call(17, "⏳ Đã nhận tin. Tôi sẽ gửi kết quả hoặc báo lỗi khi xử lý xong.", timeout=3)
+                release.set()
+                self.assertTrue(second.wait(2))
+                self.assertEqual(received, ["slow", "second"])
+            finally:
+                release.set()
+                worker.stop.set()
+                worker.worker.join(2)
+                worker.notifier.join(2)
+
+    def test_gemini_fallback_and_provider_messages(self):
+        import io
+        import json
+        import time
+        import urllib.error
+        import llm_intent
+        error = urllib.error.HTTPError("https://example.invalid", 503, "Busy", {}, io.BytesIO(b"{}"))
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps({"candidates": [{"content": {"parts": [
+            {"thought": True, "text": "private"}, {"text": "CHAT: "}, {"text": "Xin chào"}
+        ]}}]}).encode()
+        with patch.object(llm_intent, "_urlopen_robust", side_effect=[error, response]) as http:
+            self.assertEqual(llm_intent._try_generate({}, ["fake"], llm_intent.DEFAULT_MODEL, time.monotonic()+5), "CHAT: Xin chào")
+        self.assertEqual(http.call_count, 2)
+        self.assertNotEqual(http.call_args_list[0].args[0].full_url, http.call_args_list[1].args[0].full_url)
+        with patch.object(llm_intent, "process_with_gemini", side_effect=llm_intent.GeminiUnavailable("quota")):
+            self.assertIn("hạn mức", bot.nl_engine.ask_gemini("câu hỏi", 17)["reply"])
+        with patch.object(llm_intent, "process_with_gemini", return_value={"mode": "cmd", "command": "chuyển file X"}):
+            self.assertIn("gửi lại", bot.nl_engine.ask_gemini("câu hỏi", 17)["reply"])
+
+    def test_gemini_wall_time_is_bounded(self):
+        import threading
+        import llm_intent
+        release = threading.Event()
+        slots = threading.BoundedSemaphore(2)
+        with patch.object(llm_intent, "AI_DEADLINE", 0.03), patch.object(llm_intent, "AI_SLOTS", slots), patch.object(llm_intent, "_try_generate", side_effect=lambda *_: release.wait(2)):
+            try:
+                with self.assertRaises(llm_intent.GeminiUnavailable) as failure:
+                    llm_intent._generate({}, ["fake"], llm_intent.DEFAULT_MODEL)
+                self.assertEqual(failure.exception.reason, "timeout")
+            finally:
+                release.set()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,11 +3,14 @@ from __future__ import annotations
 """MediaTeleBot Telegram polling and command routing."""
 
 import json
+import queue
 import os
 import re
 import signal
 import sys
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -43,6 +46,13 @@ def update_config(change):
     return edit_config(change, CONFIG_PATH)
 
 
+class TelegramError(RuntimeError):
+    def __init__(self, code: int, retry_after: int = 0):
+        super().__init__(f"Telegram HTTP {code}")
+        self.code = code
+        self.retry_after = retry_after
+
+
 class TelegramClient:
     def __init__(self, token: str):
         self.token = token.strip()
@@ -56,17 +66,31 @@ class TelegramClient:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers)
-        with _urlopen_robust(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with _urlopen_robust(req, timeout=timeout) as resp:
+                result = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            with exc:
+                try:
+                    result = json.loads(exc.read(65536))
+                except (ValueError, OSError):
+                    result = {}
+            raise TelegramError(exc.code, result.get("parameters", {}).get("retry_after", 0)) from None
+        if not result.get("ok"):
+            raise TelegramError(result.get("error_code", 0), result.get("parameters", {}).get("retry_after", 0))
+        return result
 
-    def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None) -> dict:
-        payload = {
-            "chat_id": chat_id,
-            "text": text[:4000],
-        }
+    def send_message(self, chat_id: int, text: str, reply_markup: dict | None = None, *, timeout: int = 9) -> dict:
+        payload = {"chat_id": chat_id, "text": text[:4000]}
         if reply_markup:
             payload["reply_markup"] = reply_markup
-        return self.call("sendMessage", payload)
+        try:
+            return self.call("sendMessage", payload, timeout=timeout)
+        except TelegramError as exc:
+            if exc.code != 429 or not 0 < exc.retry_after <= 2:
+                raise
+            time.sleep(exc.retry_after)
+            return self.call("sendMessage", payload, timeout=timeout)
 
     @staticmethod
     def _build_multipart(fields: dict, files: dict) -> tuple[bytes, str]:
@@ -142,7 +166,7 @@ class TelegramClient:
 
     def answer_callback(self, callback_id: str, text: str = "") -> None:
         try:
-            self.call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+            self.call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text}, timeout=4)
         except Exception:
             pass
 
@@ -433,10 +457,11 @@ def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
         return
     chat_id = user_id
     text = (msg.get("text") or "").strip()
-    if not text:
-        return
-
     owner_id = cfg.get("owner_id")
+    if not text:
+        if user_id == owner_id:
+            client.send_message(chat_id, "Hãy gửi câu hỏi hoặc lệnh bằng tin nhắn văn bản.")
+        return
     if not owner_id:
         parts = text.split()
         paired = len(parts) == 2 and parts[0].lower() == "/pair" and update_config(
@@ -472,11 +497,28 @@ def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
         client.send_message(chat_id, "Máy này đã gắn với tài khoản Telegram của bạn.")
         return
 
+    if re.search(r"(?:^/(?:gemini|gcal)\s+|AIza[0-9A-Za-z_-]{35}|[0-9]{6,16}:[A-Za-z0-9_-]{30,70}|https://script\.google\.com/)", text, re.IGNORECASE):
+        client.send_message(chat_id, "Hãy nhập khóa Gemini và thông tin kết nối lịch trực tiếp trên máy chủ. Nếu đã dán khóa vào Telegram, hãy thu hồi khóa đó.")
+        return
+
+    command, *arguments = text.split(maxsplit=1)
+    argument = arguments[0] if arguments else ""
+    if command.lower() == "/ping":
+        client.send_message(chat_id, f"MediaTeleBot v{updater.CURRENT_VERSION} đang trực tuyến.")
+        return
+    if command.lower() == "/ai":
+        result = nl_engine.ask_gemini(argument.strip(), chat_id) if argument.strip() else {
+            "reply": "Gửi /ai kèm câu hỏi để nói chuyện với Gemini."
+        }
+        send_nl_response(client, chat_id, result)
+        return
+
     if text.startswith("/start") or text.startswith("/help"):
         welcome = (
             "✅ ĐÃ KẾT NỐI VỚI MÁY MAC CỦA BẠN!\n"
             "🔒 Chat riêng đã ghép cặp.\n\n"
             "💬 NHẮN TIẾNG VIỆT TỰ NHIÊN HOẶC BẤM NÚT BÊN DƯỚI:\n"
+            "• /ping kiểm tra bot, /ai kèm câu hỏi để hỏi Gemini.\n"
             "• 📁 File & Drive: \"tìm dự án 2510\", \"up file lên drive\", \"xoá bản tải về 2510\"\n"
             "• 💬 Gửi link Zalo: \"gửi link 2510 cho Anh Nam qua zalo\"\n"
             "• 📸 Màn hình & Điều khiển: \"chụp màn hình\", \"bấm vào nút Xuất\", \"tình trạng máy\"\n"
@@ -501,9 +543,6 @@ def handle_message(client: TelegramClient, cfg: dict, msg: dict) -> None:
         client.send_message(chat_id, view_text, reply_markup=kb)
         return
 
-    if re.search(r"(?:^/(?:gemini|gcal)\s+|AIza[0-9A-Za-z_-]{35}|https://script\.google\.com/)", text, re.IGNORECASE):
-        client.send_message(chat_id, "Hãy nhập khóa Gemini và thông tin kết nối lịch trực tiếp trên máy chủ. Nếu đã dán khóa vào Telegram, hãy thu hồi khóa đó.")
-        return
 
     if text.strip().lower() in (
         "/gcal", "cài đặt lịch google", "cai dat lich google",
@@ -591,18 +630,23 @@ def handle_collaborator(client: TelegramClient, cfg: dict, chat_id: int, text: s
     client.send_message(chat_id, "\n".join(results)[:3500] or "Không tìm thấy trong các thư mục được chia sẻ.")
 
 
-def handle_callback(client: TelegramClient, cfg: dict, cb: dict) -> None:
+def handle_callback(client: TelegramClient, cfg: dict, cb: dict, *, acknowledge: bool = True) -> None:
     cb_id = cb["id"]
     user_id = pairing.private_sender(cb.get("message") or {}, cb.get("from") or {})
     chat_id = user_id
     data = cb.get("data") or ""
     if user_id is None or user_id != cfg.get("owner_id"):
-        client.answer_callback(cb_id, "⛔ Không có quyền.")
+        if acknowledge:
+            client.answer_callback(cb_id, "⛔ Không có quyền.")
         return
     if not IS_MAC and data.startswith(("rc_", "trash_", "restore_trash:", "zalo_", "apps_", "launch_app:", "evict:", "gcal_open_mac")):
-        client.answer_callback(cb_id, "Tính năng này cần macOS.")
+        if acknowledge:
+            client.answer_callback(cb_id, "Tính năng này cần macOS.")
+        else:
+            client.send_message(chat_id, "Tính năng này cần macOS.")
         return
-    client.answer_callback(cb_id)
+    if acknowledge:
+        client.answer_callback(cb_id)
 
     if data == "cancel_nl":
         nl_engine.PENDING_CONFIRM.pop(chat_id, None)
@@ -1138,56 +1182,173 @@ def main():
         sys.exit(1)
 
 
+class UpdateWorker:
+    """Keep one ordered command worker while the Telegram poll remains responsive."""
+    def __init__(self, client: TelegramClient, token: str, offset: int):
+        self.client = client
+        self.token = token
+        self.next_queued = offset
+        self.jobs = queue.Queue(maxsize=100)
+        self.feedback = queue.Queue(maxsize=100)
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self._work, name="bot-commands", daemon=True)
+        self.notifier = threading.Thread(target=self._feedback, name="bot-receipts", daemon=True)
+        self.worker.start()
+        self.notifier.start()
+
+    def enqueue(self, update: dict) -> bool:
+        update_id = update["update_id"]
+        if update_id < self.next_queued:
+            return False
+        job = (update, threading.Event())
+        try:
+            self.jobs.put_nowait(job)
+        except queue.Full:
+            return False
+        self.next_queued = update_id + 1
+        try:
+            self.feedback.put_nowait(job)
+        except queue.Full:
+            pass
+        return True
+
+    def _feedback(self):
+        while not self.stop.is_set():
+            try:
+                update, done = self.feedback.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            try:
+                cfg = load_config()
+                if cfg.get("bot_token") != self.token:
+                    continue
+                callback = update.get("callback_query")
+                if callback:
+                    user = pairing.private_sender(callback.get("message") or {}, callback.get("from") or {})
+                    authorized = user is not None and user == cfg.get("owner_id")
+                    self.client.answer_callback(callback["id"], "Đã nhận, đang xử lý…" if authorized else "⛔ Không có quyền.")
+                    continue
+                message = update.get("message") or {}
+                user = pairing.private_sender(message)
+                if user is None or user not in (cfg.get("owner_id"), *(cfg.get("allowed_users") or [])):
+                    continue
+                if not done.wait(0.45) and not self.stop.is_set():
+                    self.client.send_message(user, "⏳ Đã nhận tin. Tôi sẽ gửi kết quả hoặc báo lỗi khi xử lý xong.", timeout=3)
+            except Exception:
+                # An unavailable receipt must never stop command processing.
+                pass
+
+    def _work(self):
+        while not self.stop.is_set():
+            try:
+                update, done = self.jobs.get(timeout=0.25)
+            except queue.Empty:
+                continue
+
+            def claim(current):
+                if current.get("bot_token") != self.token:
+                    return None
+                current["last_update_id"] = update["update_id"] + 1
+                return current
+
+            try:
+                while not self.stop.is_set():
+                    try:
+                        cfg = update_config(claim)
+                        break
+                    except (OSError, ValueError) as exc:
+                        print(f"Chưa lưu được vị trí Telegram ({type(exc).__name__}).", file=sys.stderr, flush=True)
+                        self.stop.wait(2)
+                else:
+                    return
+                if cfg is None:
+                    return
+                try:
+                    if "message" in update:
+                        handle_message(self.client, cfg, update["message"])
+                    elif "callback_query" in update:
+                        handle_callback(self.client, cfg, update["callback_query"], acknowledge=False)
+                except Exception as exc:
+                    print(f"Lỗi xử lý lệnh ({type(exc).__name__}).", file=sys.stderr, flush=True)
+                    callback = update.get("callback_query") or {}
+                    msg = update.get("message") or callback.get("message") or {}
+                    user = pairing.private_sender(msg, (callback.get("from") or {}) if callback else None)
+                    if user and user in (cfg.get("owner_id"), *(cfg.get("allowed_users") or [])):
+                        try:
+                            self.client.send_message(user, "Chưa trả được kết quả. Nếu lệnh thay đổi dữ liệu, hãy kiểm tra kết quả trước khi gửi lại.")
+                        except Exception:
+                            pass
+            finally:
+                done.set()
+                try:
+                    mac_remote.clear_capture()
+                except OSError as exc:
+                    print(f"Không dọn được ảnh tạm ({type(exc).__name__}).", file=sys.stderr, flush=True)
+
+
+def _poll_error(exc: Exception) -> str:
+    if isinstance(exc, TelegramError):
+        return {
+            401: "Bot token không còn hợp lệ",
+            409: "Bot token đang có phiên polling khác hoặc webhook đang bật",
+            429: "Telegram đang giới hạn lượt gọi",
+        }.get(exc.code, str(exc))
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, TimeoutError):
+        return "Kết nối Telegram quá thời gian"
+    return f"Mất kết nối Telegram ({type(reason).__name__})"
+
+
 def run_polling() -> None:
     cfg = load_config()
     token = os.environ.get("TELEGRAM_BOT_TOKEN") or cfg.get("bot_token")
-    if not token:
-        print("Mở trình cài đặt MediaTeleBot để nhập bot token.", file=sys.stderr)
-        return
-    if cfg.get("bot_token") != token:
-        print("Token môi trường khác token cài đặt. Hãy cấu hình token mới từ trình cài đặt trước.", file=sys.stderr)
+    if not token or cfg.get("bot_token") != token:
+        print("Hãy cấu hình lại token trong MediaTeleBot trên máy chủ.", file=sys.stderr)
         return
 
     update_config(lambda current: pairing.configure_token(current, token) if current.get("bot_token") == token else None)
     client = TelegramClient(token)
-    if not client.call("getMe").get("ok"):
-        raise RuntimeError("Telegram không xác nhận bot token.")
-    print("MediaTeleBot đang chạy.", flush=True)
-    while not (BASE_DIR / "stop.request").exists():
-        try:
-            cfg = load_config()
-            if cfg.get("bot_token") != token:
-                print("Token đã thay đổi. Hãy mở lại MediaTeleBot.", flush=True)
-                return
-            response = client.call("getUpdates", {
-                "offset": cfg.get("last_update_id", 0), "timeout": 25,
-                "allowed_updates": ["message", "callback_query"],
-            })
-            for update in response.get("result", []):
+    worker = UpdateWorker(client, token, cfg.get("last_update_id", 0))
+    backoff = 1
+    last_error = None
+    print("MediaTeleBot bắt đầu kết nối Telegram.", flush=True)
+    try:
+        while not (BASE_DIR / "stop.request").exists():
+            try:
                 cfg = load_config()
                 if cfg.get("bot_token") != token:
                     return
-                def record_offset(current):
-                    if current.get("bot_token") != token:
-                        return False
-                    current["last_update_id"] = update["update_id"] + 1
-                    return True
-
-                if not update_config(record_offset):
-                    return
-                try:
-                    if "message" in update:
-                        handle_message(client, cfg, update["message"])
-                    elif "callback_query" in update:
-                        handle_callback(client, cfg, update["callback_query"])
-                finally:
-                    mac_remote.clear_capture()
-        except KeyboardInterrupt:
-            break
-        except Exception as exc:
-            # Errors may contain URLs with bot tokens or private calendar links.
-            print(f"Lỗi khi xử lý Telegram ({type(exc).__name__}).", file=sys.stderr, flush=True)
-            time.sleep(3)
+                offset = cfg.get("last_update_id", 0)
+                # Confirm only updates the worker has claimed on disk. Queued messages
+                # remain available on Telegram after a restart.
+                pending = worker.next_queued > offset
+                response = client.call("getUpdates", {
+                    "offset": offset, "timeout": 0 if pending else 12,
+                    "allowed_updates": ["message", "callback_query"],
+                }, timeout=18 if not pending else 6)
+                for update in sorted(response.get("result", []), key=lambda item: item["update_id"]):
+                    worker.enqueue(update)
+                if last_error:
+                    print("Đã kết nối lại Telegram.", flush=True)
+                backoff = 1
+                last_error = None
+                if pending:
+                    worker.stop.wait(0.8)
+            except KeyboardInterrupt:
+                break
+            except Exception as exc:
+                reason = _poll_error(exc)
+                if reason != last_error:
+                    print(reason, file=sys.stderr, flush=True)
+                    last_error = reason
+                delay = max(backoff, min(60, exc.retry_after)) if isinstance(exc, TelegramError) else backoff
+                if (BASE_DIR / "stop.request").exists():
+                    break
+                worker.stop.wait(delay)
+                backoff = min(backoff * 2, 15)
+    finally:
+        worker.stop.set()
+        worker.worker.join()
 
 
 if __name__ == "__main__":

@@ -149,10 +149,15 @@ def validate_local_root(raw: str) -> str:
 
 
 def install(bot_token: str = "", gemini_key: str = "", gdrive_folder: str = "",
-            *, reset_owner: bool = False, start: bool = True) -> dict:
+            *, reset_owner: bool = False, start: bool = True, upgrade_existing: bool = False) -> dict:
     cfg = read_config()
     token = bot_token.strip() or cfg.get("bot_token", "")
-    username = verify_telegram_token(token)
+    if upgrade_existing:
+        if bot_token or reset_owner or not token or not BOT_SCRIPT.is_file():
+            raise ValueError("Chưa có bản MediaTeleBot đã cấu hình để cập nhật. Hãy mở trình cài đặt.")
+        username = cfg.get("bot_username", "")
+    else:
+        username = verify_telegram_token(token)
     if gdrive_folder and (gdrive_folder in (".", "..") or any(c in gdrive_folder for c in "/\\:")):
         raise ValueError("Dùng tên một thư mục Drive. Để chọn chính xác thư mục, cấu hình Drive trên máy chủ.")
     BASE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -172,6 +177,8 @@ def install(bot_token: str = "", gemini_key: str = "", gdrive_folder: str = "",
         if reset_owner:
             new.pop("bot_token", None)
         pairing.configure_token(new, token)
+        if username:
+            new["bot_username"] = username
         if gemini_key.strip():
             new["gemini_api_key"] = gemini_key.strip()
         if gdrive_folder:
@@ -201,6 +208,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true")
+    mode.add_argument("--upgrade-existing", action="store_true")
     mode.add_argument("--pairing-code", action="store_true")
     mode.add_argument("--start", action="store_true")
     mode.add_argument("--stop", "--uninstall", action="store_true")
@@ -217,6 +225,11 @@ def main() -> None:
     if args.gui:
         import setup_gui
         setup_gui.run()
+    elif args.upgrade_existing:
+        result = install(upgrade_existing=True, start=not args.no_start)
+        print("Đã cập nhật bản cài hiện có và giữ cấu hình.")
+        if result["code"]:
+            print("Gửi trong chat riêng trong vòng 15 phút: /pair", result["code"])
     elif args.start or args.restart:
         if args.restart:
             stop_service()
