@@ -160,13 +160,18 @@ def install(bot_token: str = "", gemini_key: str = "", gdrive_folder: str = "",
         username = verify_telegram_token(token)
     if gdrive_folder and (gdrive_folder in (".", "..") or any(c in gdrive_folder for c in "/\\:")):
         raise ValueError("Dùng tên một thư mục Drive. Để chọn chính xác thư mục, cấu hình Drive trên máy chủ.")
+    from google_calendar import SHARED_CLIENT_FILENAME, parse_desktop_client
+    shared_path = SOURCE_DIR / SHARED_CLIENT_FILENAME
+    if shared_path.is_file():
+        parse_desktop_client(shared_path.read_bytes())
+    files = (*FILES, SHARED_CLIENT_FILENAME) if shared_path.is_file() else FILES
     BASE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not IS_WINDOWS:
         BASE_DIR.chmod(0o700)
     was_installed = BOT_SCRIPT.exists()
     if start and (was_installed or is_running()):
         stop_service()
-    for filename in FILES:
+    for filename in files:
         src, dst = SOURCE_DIR / filename, BASE_DIR / filename
         if src != dst:
             tmp = dst.with_suffix(".installing")

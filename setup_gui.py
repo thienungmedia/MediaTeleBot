@@ -152,15 +152,15 @@ def run() -> None:
         lambda: edit_config(lambda c: c.update(gcal_webhook_url="", gcal_webhook_secret="")),
         lambda _: (url.set(""), secret.set(""), messagebox.showinfo("MediaTeleBot", "Đã ngắt trên máy. Tắt deployment cũ trong Google Apps Script nếu còn hoạt động.", parent=root))
     )).grid(row=9, column=0, sticky="w")
-    oauth_status = tk.StringVar(value="OAuth Desktop chưa cấu hình")
+    oauth_status = tk.StringVar()
     def refresh_oauth_status():
         current = read_config()
         if google_calendar.authorized(current):
             oauth_status.set("Lịch Google chính đã cấp quyền")
         elif google_calendar.client_ready(current):
-            oauth_status.set("Đã nhập OAuth Client. Hãy đăng nhập Google.")
+            oauth_status.set("Sẵn sàng. Bấm Đăng nhập Google Calendar.")
         else:
-            oauth_status.set("OAuth Desktop chưa cấu hình")
+            oauth_status.set("Bản cài này chưa có OAuth Client chung.")
     refresh_oauth_status()
 
     def import_oauth():
@@ -176,6 +176,15 @@ def run() -> None:
     ttk.Label(integrations, textvariable=oauth_status, wraplength=450).grid(row=10, columnspan=2, sticky="w", pady=(12, 4))
     ttk.Button(integrations, text="Nhập OAuth Desktop JSON", command=import_oauth).grid(row=11, column=0, sticky="w")
     ttk.Button(integrations, text="Đăng nhập Google Calendar", command=connect_oauth).grid(row=11, column=1, sticky="w")
+    def use_shared_oauth():
+        def apply(current):
+            if not google_calendar.shared_client():
+                raise ValueError("Bản cài này chưa có OAuth Client chung.")
+            if current.pop("google_oauth_client", None):
+                current.pop("google_oauth_grant", None)
+        async_action(lambda: edit_config(apply), lambda _: refresh_oauth_status())
+
+    ttk.Button(integrations, text="Dùng OAuth Client chung", command=use_shared_oauth).grid(row=12, column=1, sticky="w", pady=5)
     ttk.Button(integrations, text="Ngắt OAuth Google", command=lambda: async_action(
         lambda: edit_config(lambda c: c.pop("google_oauth_grant", None)),
         lambda _: refresh_oauth_status(),

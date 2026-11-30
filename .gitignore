@@ -31,3 +31,6 @@ dist/
 *.lock
 *.request
 *.installing
+
+# Optional local Desktop OAuth client injected only into release bundles
+google_oauth_desktop.json
