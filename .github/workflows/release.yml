@@ -3,7 +3,7 @@ name: Publish MediaTeleBot release
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/release.yml']
+    paths: ['.github/workflows/release.yml', 'version.json']
   workflow_dispatch:
 
 permissions:
@@ -45,5 +45,6 @@ jobs:
           gh release create "$tag" "$asset" --target "$GITHUB_SHA" --title "MediaTeleBot $tag" --latest --notes-file - <<'EOF'
           - Cập nhật bản đang chạy trên Mac: tải ZIP, giải nén, chạy `CapNhat-Mac.command`. Token, khóa Gemini và quyền chủ được giữ nguyên.
           - Cài mới: dùng `CaiDat.command` trên Mac hoặc `CaiDat-Windows.cmd` trên Windows. Cần Python 3.10 trở lên.
+          - Google Calendar: v1.9.0 hỗ trợ OAuth trực tiếp bằng Desktop Client do người dùng tạo. Xem cách kết nối trong README.
           - Nút cập nhật trong bản 1.7.x dùng cơ chế tải mã cũ. Hãy chạy trình cập nhật trên máy đang chạy bot.
           EOF

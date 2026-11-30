@@ -7,6 +7,8 @@ import re
 import subprocess
 import urllib.request
 
+import google_calendar
+
 from runtime import IS_MAC, edit_config, open_https, read_config
 
 PROTOCOL = "mediatelebot-calendar-v1"
@@ -162,6 +164,8 @@ def _mac_calendar(action: str, name: str, start_iso: str, end_iso: str, summary:
 def get_calendar_sync_status() -> dict:
     config = read_config()
     return {
+        "oauth_configured": google_calendar.client_ready(config),
+        "oauth_granted": google_calendar.authorized(config),
         "has_webhook": bool(_webhook(config)),
         "legacy_webhook": bool(config.get("gcal_webhook_url") and not _webhook(config)),
         "macos_calendar": config.get("macos_calendar") if IS_MAC else None,
@@ -181,6 +185,12 @@ def create_google_calendar_event(summary: str, start, end_inclusive) -> dict:
     end_iso = (end_inclusive + dt.timedelta(days=1)).isoformat()
     webhook = _webhook(cfg)
     calendar = cfg.get("macos_calendar") if IS_MAC else None
+    if google_calendar.authorized(cfg):
+        try:
+            result = google_calendar.create_event(cfg, summary, start_iso, end_iso)
+            return {"method": "google_oauth", "calendar": "Lịch Google chính", "event_url": result.get("htmlLink")}
+        except (OSError, ValueError) as exc:
+            return {"method": "uncertain", "error": str(exc) if isinstance(exc, google_calendar.CalendarConnectionError) else ""}
     if not (webhook or calendar):
         return {"method": "local"}
     try:
@@ -197,6 +207,8 @@ def list_events(start_iso: str, end_iso: str) -> list[dict]:
     cfg = read_config()
     webhook = _webhook(cfg)
     calendar = cfg.get("macos_calendar") if IS_MAC else None
+    if google_calendar.authorized(cfg):
+        return google_calendar.list_events(cfg, start_iso, end_iso)
     if not (webhook or calendar):
         return []
     if webhook:

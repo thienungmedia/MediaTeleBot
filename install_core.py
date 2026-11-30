@@ -20,7 +20,7 @@ from runtime import BASE_DIR, IS_MAC, IS_WINDOWS, SOURCE_DIR, edit_config, lock_
 PYTHON_MIN = (3, 10)
 FILES = (
     "bot.py", "safe_fs.py", "gdrive_offload.py", "nl_engine.py", "mac_remote.py",
-    "gcal_bridge.py", "llm_intent.py", "lunar_calendar.py", "updater.py",
+    "gcal_bridge.py", "google_calendar.py", "llm_intent.py", "lunar_calendar.py", "updater.py",
     "runtime.py", "pairing.py", "install_core.py", "setup_gui.py",
 )
 LABEL = "com.macfilebot.telegrambot"

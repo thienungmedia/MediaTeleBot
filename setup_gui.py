@@ -8,6 +8,8 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import gcal_bridge
+import google_calendar
+from pathlib import Path
 import install_core
 from runtime import IS_MAC, edit_config, read_config
 import updater
@@ -16,7 +18,7 @@ import updater
 def run() -> None:
     root = tk.Tk()
     root.title("MediaTeleBot")
-    root.minsize(560, 510)
+    root.minsize(590, 550)
     notebook = ttk.Notebook(root)
     notebook.pack(expand=True, fill="both", padx=14, pady=12)
     setup = ttk.Frame(notebook, padding=15)
@@ -150,6 +152,35 @@ def run() -> None:
         lambda: edit_config(lambda c: c.update(gcal_webhook_url="", gcal_webhook_secret="")),
         lambda _: (url.set(""), secret.set(""), messagebox.showinfo("MediaTeleBot", "Đã ngắt trên máy. Tắt deployment cũ trong Google Apps Script nếu còn hoạt động.", parent=root))
     )).grid(row=9, column=0, sticky="w")
+    oauth_status = tk.StringVar(value="OAuth Desktop chưa cấu hình")
+    def refresh_oauth_status():
+        current = read_config()
+        if google_calendar.authorized(current):
+            oauth_status.set("Lịch Google chính đã cấp quyền")
+        elif google_calendar.client_ready(current):
+            oauth_status.set("Đã nhập OAuth Client. Hãy đăng nhập Google.")
+        else:
+            oauth_status.set("OAuth Desktop chưa cấu hình")
+    refresh_oauth_status()
+
+    def import_oauth():
+        path = filedialog.askopenfilename(parent=root, title="Chọn OAuth Desktop JSON", filetypes=[("Google OAuth JSON", "*.json")])
+        if path:
+            async_action(lambda: google_calendar.import_desktop_client(Path(path)), lambda _: refresh_oauth_status())
+
+    def connect_oauth():
+        def report(message):
+            root.after(0, lambda: (oauth_status.set(message), messagebox.showinfo("Google Calendar", message, parent=root)))
+        async_action(lambda: google_calendar.begin_authorization(report), webbrowser.open)
+
+    ttk.Label(integrations, textvariable=oauth_status, wraplength=450).grid(row=10, columnspan=2, sticky="w", pady=(12, 4))
+    ttk.Button(integrations, text="Nhập OAuth Desktop JSON", command=import_oauth).grid(row=11, column=0, sticky="w")
+    ttk.Button(integrations, text="Đăng nhập Google Calendar", command=connect_oauth).grid(row=11, column=1, sticky="w")
+    ttk.Button(integrations, text="Ngắt OAuth Google", command=lambda: async_action(
+        lambda: edit_config(lambda c: c.pop("google_oauth_grant", None)),
+        lambda _: refresh_oauth_status(),
+    )).grid(row=12, column=0, sticky="w", pady=5)
+
     def close():
         if not tasks_running:
             root.destroy()
