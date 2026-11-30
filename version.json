@@ -1,5 +1,5 @@
 {
   "version": "1.8.1",
-  "release_notes": "MediaTeleBot hiện phân phối bản cập nhật qua GitHub Releases. Hãy cài bộ cài phù hợp hoặc cập nhật từ mã nguồn.",
+  "release_notes": "Bản 1.7.x cần cập nhật một lần ngay trên máy đang chạy bot. Tải ZIP từ https://github.com/thienungmedia/MediaTeleBot/releases/latest rồi giải nén và chạy CapNhat-Mac.command. Nút cập nhật tự động bên dưới thuộc bản cũ và sẽ không cài được bản mới.",
   "files": {}
 }

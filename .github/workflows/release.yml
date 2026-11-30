@@ -1,0 +1,49 @@
+name: Publish MediaTeleBot release
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: mediatelebot-release
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test and package
+        run: |
+          python -m unittest discover -s tests -v
+          bash -n CaiDat.command
+          bash -n CapNhat-Mac.command
+          python build_release.py
+      - name: Publish ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c 'from updater import CURRENT_VERSION; print(CURRENT_VERSION)')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          asset="dist/MediaTeleBot-$version.zip"
+          if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fxq "${asset##*/}"; then
+            exit 0
+          fi
+          gh release create "$tag" "$asset" --target "$GITHUB_SHA" --title "MediaTeleBot $tag" --latest --notes-file - <<'EOF'
+          - Cập nhật bản đang chạy trên Mac: tải ZIP, giải nén, chạy `CapNhat-Mac.command`. Token, khóa Gemini và quyền chủ được giữ nguyên.
+          - Cài mới: dùng `CaiDat.command` trên Mac hoặc `CaiDat-Windows.cmd` trên Windows. Cần Python 3.10 trở lên.
+          - Nút cập nhật trong bản 1.7.x dùng cơ chế tải mã cũ. Hãy chạy trình cập nhật trên máy đang chạy bot.
+          EOF
